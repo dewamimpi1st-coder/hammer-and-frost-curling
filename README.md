@@ -4,15 +4,23 @@
 [![rank](https://make.fun/badge/best-curling-game-20261228-2125/dewamimpi1st-coder/hammer-and-frost-curling/rank.svg)](https://make.fun/bounty/best-curling-game-20261228-2125/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 [![reward](https://make.fun/badge/best-curling-game-20261228-2125/dewamimpi1st-coder/hammer-and-frost-curling/reward.svg)](https://make.fun/bounty/best-curling-game-20261228-2125?utm_source=github&utm_medium=readme&utm_campaign=best-curling-game-20261228-2125)
 
-**Hammer & Frost** — championship curling in the browser. A complete match
-against Mara Voss, an AI skip who simulates candidate shots and calls guards,
-draws, freezes, peels and takeouts out loud; or two players on one keyboard;
-plus a Shot Lab of six set-piece puzzles with star ratings.
+**Hammer & Frost: Sweep It Home** — championship curling in the browser,
+shot like a televised final. A complete 8-end match against Mara Voss, an
+AI skip who simulates candidate shots and calls guards, draws, freezes,
+peels and takeouts out loud; or two players on one keyboard; plus a Shot
+Lab of six set-piece puzzles with star ratings. Aim the broom, set the
+weight, then sweep the stone home.
 
 What makes it curling and not just sliding discs:
 
+- **Broadcast camera** — wide while you call the shot, zooming in as the
+  stone nears the house: full-size sweepers in team jackets scrubbing ice
+  spray off the brush, arena boards, floodlights, a scorebug across the
+  foot of the sheet, and slow-motion granite-on-granite takeouts with an
+  impact burst.
 - **Called shots** — a coach reads the house and suggests a call with a
-  reason, the same reading the AI skip uses for her own stones.
+  reason, the same reading the AI skip uses for her own stones; while the
+  stone slides, the coach shouts the sweep.
 - **Real sweeping** — brushing warms the ice, so the stone carries farther
   and holds its line straighter. The amber thermal trail shows the heat you
   made cooling behind the stone.

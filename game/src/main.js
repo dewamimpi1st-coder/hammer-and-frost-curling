@@ -16,9 +16,10 @@ import {
 import { DIFFICULTIES, chooseShot, callAnnouncement } from "./ai-skip.js";
 import { LAB_CHALLENGES, labStarsLabel } from "./shot-lab.js";
 import {
-  VIEW, TEAM_COLOURS, COLOURS, drawBackdrop, drawSheet, drawStone,
-  drawBrushTrail, drawSweepers, drawAimGuide, panel, text, drawHouseCam,
-  drawMinimap, drawWeightMeter, worldToScreen, screenToWorld, distanceLabel,
+  VIEW, TEAM_COLOURS, COLOURS, setZoom, drawBackdrop, drawSheet, drawStone,
+  drawBrushTrail, drawSweepers, drawImpacts, drawStoneStreaks, drawAimGuide,
+  panel, text, drawHouseCam, drawMinimap, drawWeightMeter, worldToScreen,
+  screenToWorld, distanceLabel,
 } from "./render.js";
 import {
   initAudio, setMuted, isMuted, setRumble, setBrush, stoneClack,
@@ -44,6 +45,10 @@ const game = {
   ice: iceForEnd(1, 5),
   cameraX: 34,
   cameraTarget: 34,
+  zoom: 104,               // broadcast camera scale, eased toward zoomTarget
+  zoomTarget: 104,
+  impacts: [],             // granite-on-granite bursts {x, y, t0, force, seed}
+  slowUntil: 0,            // brief slow-motion after a big takeout hit
   aimY: -0.55,
   spin: 1,
   weight01: 0.46,
@@ -322,11 +327,23 @@ function startLab(index) {
 
 function update(dt) {
   if (game.frozen) return;
-  // Camera glides toward its target; during a slide it rides with the stone.
+  // Camera glides toward its target; during a slide it rides with the stone
+  // and zooms in as the house approaches, broadcast style. Aiming stays
+  // wide enough to hold the whole house and the broom in one frame.
   if (game.phase === "slide" && game.delivered) {
-    game.cameraTarget = clamp(game.delivered.x + 3.4, 9, 34.6);
+    game.cameraTarget = clamp(game.delivered.x + 3.1, 9, 34.45);
+    const approach = clamp((game.delivered.x - 18) / 15, 0, 1);
+    game.zoomTarget = 98 + approach * 36;
+  } else if (game.screen === "menu") {
+    game.zoomTarget = 116;
+  } else if (game.phase === "endSummary" || game.phase === "matchOver") {
+    game.zoomTarget = 122;
+  } else {
+    game.zoomTarget = 104;
   }
   game.cameraX += (game.cameraTarget - game.cameraX) * Math.min(1, dt * 2.6);
+  game.zoom += (game.zoomTarget - game.zoom) * Math.min(1, dt * 2.2);
+  game.impacts = game.impacts.filter((hit) => now() - hit.t0 < 560);
 
   // Thermal trail cools.
   for (const point of game.trail) point.heat -= dt * 0.22;
@@ -347,7 +364,10 @@ function update(dt) {
 
   if (game.phase !== "slide") return;
   const fast = keys.has("KeyF") ? 2.6 : 1;
-  const simDt = dt * 1.45 * fast;
+  // Takeout theatre: a heavy hit drops into brief slow motion so the
+  // contact, the burst and the loser's exit all land.
+  const slow = now() < game.slowUntil ? 0.32 : 1;
+  const simDt = dt * 1.45 * fast * slow;
 
   // Sweeping: hold Space / mouse, or scrub the mouse. The AI sweeps her
   // own stone with intent; in hotseat whoever holds the brush sweeps.
@@ -367,9 +387,25 @@ function update(dt) {
     game.delivered ? game.delivered.id : -1);
   for (const event of events) {
     stoneClack(event.impact);
+    const stoneA = game.stones.find((s) => s.id === event.a);
+    const stoneB = game.stones.find((s) => s.id === event.b);
+    if (stoneA && stoneB && event.impact > 0.55) {
+      game.impacts.push({
+        x: (stoneA.x + stoneB.x) / 2,
+        y: (stoneA.y + stoneB.y) / 2,
+        t0: now(),
+        force: event.impact,
+        seed: (event.a * 7 + event.b * 13) % 6.28,
+      });
+    }
     if (game.delivered && (event.a === game.delivered.id || event.b === game.delivered.id)) {
       game.struckStone = true;
       if (game.delivered.team === HUMAN) game.stats.takeouts++;
+      if (event.impact > 1.5) {
+        game.slowUntil = now() + 480;
+        setBanner("TAKEOUT! Granite on granite", 2.2);
+        crowdSwell(true);
+      }
     }
     if (event.impact > 1.4) game.commentary = "Big weight — granite on granite!";
   }
@@ -535,8 +571,8 @@ function winProbability() {
 
 function drawLeftPanel() {
   panel(ctx, 14, 14, 288, 692, null);
-  text(ctx, "HAMMER & FROST", 32, 48, 25, "#ffffff", "left", 900);
-  text(ctx, "Championship curling", 32, 70, 14, COLOURS.DIM, "left", 600);
+  text(ctx, "⚒ HAMMER & FROST", 30, 50, 26, "#ffffff", "left", 900);
+  text(ctx, "Sweep It Home — championship curling", 32, 73, 13.5, "#ffd97a", "left", 750);
   if (game.screen === "lab") {
     const challenge = LAB_CHALLENGES[game.labIndex];
     text(ctx, `SHOT LAB ${game.labIndex + 1} / ${LAB_CHALLENGES.length}`, 32, 112, 13, COLOURS.GOLD_LINE, "left", 800);
@@ -560,8 +596,8 @@ function drawLeftPanel() {
       const label = game.mode === "ai"
         ? (team === HUMAN ? "You · Garnet" : "Mara Voss · Gold")
         : TEAM_NAMES[team];
-      text(ctx, label, 72, y, 17, "#ffffff", "left", 800);
-      text(ctx, String(m.scores[team]), 284, y + 4, 34, "#ffffff", "right", 900);
+      text(ctx, label, 72, y, 18, "#ffffff", "left", 850);
+      text(ctx, String(m.scores[team]), 284, y + 6, 42, "#ffffff", "right", 900);
       if (m.hammer === team) {
         text(ctx, "⚒ HAMMER", 72, y + 24, 12, "#ffd97a", "left", 800);
       }
@@ -596,12 +632,22 @@ function drawLeftPanel() {
     ctx.fill();
   }
   drawMinimap(ctx, game.stones, game.cameraX, { x: 32, y: 398, w: 120, h: 292 });
-  // Coach card beside the minimap.
+  // Coach card beside the minimap. While a stone slides the coach stops
+  // calling the next shot and shouts the sweep instead, like a real skip.
   panel(ctx, 164, 398, 138, 292, "Coach");
-  if (game.screen === "match" && game.match) {
+  if (game.screen === "match" && game.match && game.phase === "slide") {
+    text(ctx, "💬", 178, 450, 17, "#ffd97a", "left", 900);
+    const shout = game.sweep > 0.6 ? "SWEEP! SWEEP!"
+      : game.sweep > 0.25 ? "Sweep — carry it!"
+      : "Hold SPACE to sweep";
+    wrapText(shout, 178, 478, 112, 22, 17.5, "#ffd97a", 900);
+    wrapText("Warm ice carries the stone farther and holds it straighter. Watch the amber trail.",
+      178, 548, 112, 18, 12.5, COLOURS.INK);
+  } else if (game.screen === "match" && game.match) {
     const advice = coachAdvice(game.stones, HUMAN, game.match);
-    wrapText(advice.call, 178, 452, 112, 20, 16, "#ffd97a", 800);
-    wrapText(advice.why, 178, 512, 112, 18, 12.5, COLOURS.INK);
+    text(ctx, "💬", 178, 450, 17, "#ffd97a", "left", 900);
+    wrapText(advice.call, 178, 478, 112, 22, 17.5, "#ffd97a", 900);
+    wrapText(advice.why, 178, 548, 112, 18, 12.5, COLOURS.INK);
   } else {
     wrapText("Sweeping carries the stone farther and holds it straighter. Watch the amber trail cool.", 178, 452, 112, 18, 12.5, COLOURS.INK);
   }
@@ -659,7 +705,7 @@ function drawStonesOnSheet() {
     if (stone.removed) continue;
     const p = worldToScreen(game.cameraX, stone.x, stone.y);
     if (p.sy < -50 || p.sy > VIEW.height + 50) continue;
-    drawStone(ctx, p.sx, p.sy, SHEET.stoneRadius * 86, stone.team, stone.angle, {
+    drawStone(ctx, p.sx, p.sy, SHEET.stoneRadius * VIEW.scale, stone.team, stone.angle, {
       counting: counting.countingIds.includes(stone.id),
       shot: shot && shot.id === stone.id && game.phase !== "slide",
     });
@@ -669,7 +715,7 @@ function drawStonesOnSheet() {
     const index = Math.floor(game.replayT * (game.ghostPath.length - 1));
     const point = game.ghostPath[index];
     const p = worldToScreen(game.cameraX, point.x, point.y);
-    drawStone(ctx, p.sx, p.sy, SHEET.stoneRadius * 86,
+    drawStone(ctx, p.sx, p.sy, SHEET.stoneRadius * VIEW.scale,
       game.delivered ? game.delivered.team : 0, index * 0.05, { ghost: true });
     text(ctx, "REPLAY", 640, 44, 15, "#ffd97a", "center", 900);
   }
@@ -678,17 +724,26 @@ function drawStonesOnSheet() {
 function drawBanner() {
   if (!game.banner || now() > game.bannerUntil) return;
   ctx.save();
-  ctx.font = "900 27px 'Segoe UI', system-ui, sans-serif";
-  const w = ctx.measureText(game.banner).width + 56;
+  ctx.font = "900 30px 'Segoe UI', system-ui, sans-serif";
+  const w = ctx.measureText(game.banner).width + 64;
   const x = 640 - w / 2;
-  ctx.fillStyle = "rgba(8, 22, 38, 0.92)";
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 5;
+  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+  grad.addColorStop(0, "rgba(142, 31, 48, 0.95)");
+  grad.addColorStop(0.5, "rgba(8, 22, 38, 0.95)");
+  grad.addColorStop(1, "rgba(168, 116, 26, 0.95)");
+  ctx.fillStyle = grad;
   ctx.strokeStyle = COLOURS.GOLD_LINE;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.2;
   ctx.beginPath();
-  ctx.roundRect(x, 22, w, 52, 14);
+  ctx.roundRect(x, 20, w, 56, 16);
   ctx.fill();
   ctx.stroke();
-  text(ctx, game.banner, 640, 57, 27, "#ffffff", "center", 900);
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  text(ctx, game.banner, 640, 58, 30, "#ffffff", "center", 900);
   ctx.restore();
 }
 
@@ -711,43 +766,91 @@ function drawAimHud() {
 }
 
 function drawMenu() {
-  // The sheet behind the menu is a live staged position, not a picture.
+  // The sheet behind the menu is a live staged position, not a picture:
+  // a garnet stone mid-sweep, brush trail glowing, house beyond.
   drawBackdrop(ctx);
-  drawSheet(ctx, 33.4, game.ice);
-  drawBrushTrail(ctx, 33.4, game.trail);
-  const savedCamera = game.cameraX;
-  game.cameraX = 33.4;
+  drawSheet(ctx, game.cameraX, game.ice);
+  drawBrushTrail(ctx, game.cameraX, game.trail);
   drawStonesOnSheet();
-  game.cameraX = savedCamera;
-  ctx.fillStyle = "rgba(5, 14, 26, 0.55)";
+  if (game.delivered) {
+    drawSweepers(ctx, game.cameraX, game.delivered, 0.92, now());
+  }
+  ctx.fillStyle = "rgba(5, 14, 26, 0.34)";
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
 
-  panel(ctx, 330, 56, 620, 608, null);
-  text(ctx, "HAMMER & FROST", 640, 138, 54, "#ffffff", "center", 900);
-  text(ctx, "Championship curling — call the shot, sweep the stone home", 640, 172, 17, COLOURS.DIM, "center", 650);
-  const features = [
-    "⚒  Full match: ends, hammer, blank ends, extra end",
-    "◎  AI skip Mara Voss simulates guards, freezes & takeouts",
-    "♨  Real sweeping: warm ice carries farther, holds the line",
-    "★  Shot Lab puzzles + a coach who reads the house",
-  ];
-  features.forEach((line, i) => text(ctx, line, 640, 214 + i * 30, 16.5, COLOURS.INK, "center", 650));
+  ctx.save();
+  ctx.globalAlpha = 0.93;
+  panel(ctx, 296, 40, 688, 640, null);
+  ctx.restore();
+  // Title with a garnet-to-gold broadcast gradient.
+  ctx.save();
+  const titleGrad = ctx.createLinearGradient(360, 0, 920, 0);
+  titleGrad.addColorStop(0, "#ff8b9b");
+  titleGrad.addColorStop(0.5, "#ffffff");
+  titleGrad.addColorStop(1, "#ffd97a");
+  ctx.font = "900 62px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = titleGrad;
+  ctx.fillText("HAMMER & FROST", 640, 118);
+  ctx.restore();
+  text(ctx, "SWEEP IT HOME", 640, 152, 24, "#ffd97a", "center", 900);
+  text(ctx, "Championship curling vs Mara Voss, the AI skip who calls her shots",
+    640, 180, 16, COLOURS.INK, "center", 650);
 
-  drawButton(440, 352, 400, 56, `Play match vs Mara Voss (${game.totalEnds} ends)`,
-    () => startMatch("ai"), { primary: true, size: 18 });
-  drawButton(440, 420, 192, 48, `Ends: ${game.totalEnds}`, () => {
+  // Five-second onboarding: three chips, the whole game in one glance.
+  const steps = [
+    ["1", "AIM", "mouse sets the broom"],
+    ["2", "WEIGHT", "W/S · guard, draw, takeout"],
+    ["3", "SWEEP!", "hold SPACE, carry it home"],
+  ];
+  steps.forEach(([num, head, sub], i) => {
+    const x = 340 + i * 204;
+    ctx.save();
+    const chip = ctx.createLinearGradient(x, 204, x, 282);
+    chip.addColorStop(0, "rgba(30, 66, 102, 0.95)");
+    chip.addColorStop(1, "rgba(12, 32, 54, 0.95)");
+    ctx.fillStyle = chip;
+    ctx.strokeStyle = "rgba(201, 162, 77, 0.7)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(x, 204, 192, 78, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = i === 2 ? "#d63a4e" : "#c9a24d";
+    ctx.beginPath();
+    ctx.arc(x + 30, 232, 17, 0, Math.PI * 2);
+    ctx.fill();
+    text(ctx, num, x + 30, 239, 19, "#ffffff", "center", 900);
+    text(ctx, head, x + 56, 240, 20, "#ffffff", "left", 900);
+    text(ctx, sub, x + 16, 268, 12.5, COLOURS.DIM, "left", 650);
+    ctx.restore();
+  });
+
+  const features = [
+    "⚒  8 ends · hammer · blank ends · extra end · free guard zone",
+    "◎  AI skip simulates guards, freezes, peels & takeouts — out loud",
+    "★  Shot Lab puzzles · coach who reads the house · 2P hotseat",
+  ];
+  features.forEach((line, i) => text(ctx, line, 640, 318 + i * 27, 15.5, COLOURS.INK, "center", 650));
+
+  drawButton(420, 408, 440, 62, `▶  Play match vs Mara Voss (${game.totalEnds} ends)`,
+    () => startMatch("ai"), { primary: true, size: 19 });
+  drawButton(420, 482, 212, 48, `Ends: ${game.totalEnds}`, () => {
     const options = [4, 6, 8, 10];
     game.totalEnds = options[(options.indexOf(game.totalEnds) + 1) % options.length];
   });
-  drawButton(648, 420, 192, 48, DIFFICULTIES[game.difficultyKey].label, () => {
+  drawButton(648, 482, 212, 48, DIFFICULTIES[game.difficultyKey].label, () => {
     const keysList = Object.keys(DIFFICULTIES);
     game.difficultyKey = keysList[(keysList.indexOf(game.difficultyKey) + 1) % keysList.length];
   });
-  drawButton(440, 480, 192, 48, "2 players, 1 keyboard", () => startMatch("hotseat"), { size: 15 });
-  drawButton(648, 480, 192, 48, "Shot Lab ★ puzzles", () => startLab(0), { size: 15 });
-  drawButton(440, 540, 400, 44, "How to play", () => { game.screen = "help"; });
-  text(ctx, "Mouse sets the broom · A/D turn · W/S weight · SPACE deliver & sweep · R replay · M sound",
-    640, 628, 13.5, COLOURS.DIM, "center", 600);
+  drawButton(420, 542, 212, 48, "2 players, 1 keyboard", () => startMatch("hotseat"), { size: 15 });
+  drawButton(648, 542, 212, 48, "Shot Lab ★ puzzles", () => startLab(0), { size: 15 });
+  drawButton(520, 602, 240, 42, "How to play", () => { game.screen = "help"; });
+  text(ctx, "A/D turn · SPACE deliver & sweep · F fast · R replay · M sound · H help",
+    640, 668, 13, COLOURS.DIM, "center", 600);
 }
 
 function drawHelp() {
@@ -818,20 +921,60 @@ function drawLabResult() {
   }
 }
 
+// Broadcast scorebug across the foot of the sheet: the event, the end,
+// who holds the hammer and who is counting, readable in one glance —
+// and in one screenshot.
+function drawScorebug() {
+  if (game.screen !== "match" || !game.match) return;
+  if (game.phase === "aim" || game.phase === "aiAim") return;
+  const m = game.match;
+  const counting = countingStones(game.stones);
+  const hammerWho = game.mode === "ai"
+    ? (m.hammer === HUMAN ? "HAMMER: YOU" : "HAMMER: MARA VOSS")
+    : `HAMMER: ${TEAM_NAMES[m.hammer].toUpperCase()}`;
+  const countingText = counting.team !== null
+    ? `  •  ${TEAM_NAMES[counting.team].toUpperCase()} COUNTS ${counting.count}`
+    : "";
+  const label = `⚒ HAMMER & FROST  •  ${endLabel(m).toUpperCase()}  •  ${hammerWho}${countingText}`;
+  ctx.save();
+  ctx.font = "900 16px 'Segoe UI', system-ui, sans-serif";
+  const w = ctx.measureText(label).width + 52;
+  const x = 640 - w / 2;
+  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+  grad.addColorStop(0, "rgba(142, 31, 48, 0.94)");
+  grad.addColorStop(0.5, "rgba(8, 22, 38, 0.94)");
+  grad.addColorStop(1, "rgba(168, 116, 26, 0.94)");
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = COLOURS.GOLD_LINE;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(x, 676, w, 36, 18);
+  ctx.fill();
+  ctx.stroke();
+  text(ctx, label, 640, 700, 16, "#ffffff", "center", 900);
+  ctx.restore();
+}
+
 function render() {
   buttons = [];
+  setZoom(game.zoom);
   if (game.screen === "menu") { drawMenu(); drawBanner(); return; }
   if (game.screen === "help") { drawHelp(); return; }
   drawBackdrop(ctx);
   drawSheet(ctx, game.cameraX, game.ice);
   drawBrushTrail(ctx, game.cameraX, game.trail);
   drawAimHud();
+  if (game.phase === "slide" && game.delivered) {
+    drawStoneStreaks(ctx, game.cameraX, game.delivered);
+  }
   drawStonesOnSheet();
   if (game.phase === "slide" && game.delivered) {
     drawSweepers(ctx, game.cameraX, game.delivered, game.sweep, now());
   }
+  drawImpacts(ctx, game.cameraX, game.impacts, now());
   drawLeftPanel();
   drawRightPanel();
+  drawScorebug();
   drawBanner();
   if (game.phase === "endSummary" || game.phase === "matchOver") drawEndSummary();
   if (game.phase === "labResult") drawLabResult();
@@ -854,15 +997,26 @@ function stageScene(name) {
   if (name === "menu") {
     game.screen = "menu";
     game.ice = iceForEnd(3, game.seed);
+    game.cameraX = 34.15;
+    game.cameraTarget = 34.15;
+    game.zoom = 116;
+    game.zoomTarget = 116;
+    const sweeping = stagedStone(0, SHEET.teeX - 2.55, -0.62, 1.9);
+    sweeping.vx = 2.4; sweeping.vy = 0.3; sweeping.moving = true; sweeping.spin = 1;
+    game.delivered = sweeping;
     game.stones = [
-      stagedStone(1, SHEET.teeX - 3.2, 0.15), stagedStone(0, SHEET.teeX - 0.3, -0.35),
+      stagedStone(1, SHEET.teeX - 2.9, 0.3), stagedStone(0, SHEET.teeX - 0.3, -0.35),
       stagedStone(1, SHEET.teeX + 0.55, 0.5), stagedStone(0, SHEET.teeX + 0.95, -0.95),
-      stagedStone(1, SHEET.teeX - 1.15, 1.05), stagedStone(0, SHEET.teeX - 2.2, -1.2),
+      stagedStone(1, SHEET.teeX - 1.15, 1.05), sweeping,
     ];
     game.trail = [];
-    for (let i = 0; i < 34; i++) {
-      const t = i / 33;
-      game.trail.push({ x: 27.5 + t * 6.4, y: -1.15 + t * 0.75, heat: 0.25 + t * 0.75 });
+    for (let i = 0; i < 40; i++) {
+      const t = i / 39;
+      game.trail.push({
+        x: 26.2 + t * 6.1,
+        y: -1.35 + t * 0.72 + Math.sin(t * 9) * 0.05,
+        heat: 0.15 + t * 0.85,
+      });
     }
     game.banner = "";
     return;
@@ -883,41 +1037,82 @@ function stageScene(name) {
     "Garnet: guard", "Gold: removed"];
   if (name === "aim") {
     game.phase = "aim";
-    game.cameraX = 32.7;
+    game.cameraX = 33.35;
+    game.zoom = 104;
+    game.zoomTarget = 104;
     game.aimY = -0.72;
     game.spin = 1;
     game.weight01 = weight01ForSpeed(drawWeight(game.ice));
     game.stones = [
-      stagedStone(1, SHEET.teeX - 3.25, 0.1), stagedStone(1, SHEET.teeX + 0.3, 0.28),
-      stagedStone(0, SHEET.teeX + 0.85, -0.6), stagedStone(0, SHEET.teeX - 2.4, -1.25),
-      stagedStone(1, SHEET.teeX - 1.3, 1.15),
+      stagedStone(1, SHEET.teeX - 3.05, 0.12), stagedStone(1, SHEET.teeX + 0.3, 0.28),
+      stagedStone(0, SHEET.teeX + 0.85, -0.6), stagedStone(0, SHEET.teeX - 2.35, -1.3),
+      stagedStone(1, SHEET.teeX - 1.25, 1.2),
     ];
+    game.match.stonesThrown = [5, 6]; // odd total: hammer (you) to throw
     game.commentary = "Your stone. Coach suggests: draw around the guard.";
     game.banner = "End 6 — you hold the hammer";
     game.bannerUntil = now() + 60000;
   } else if (name === "sweep") {
+    // The cover: whole house up top, the draw curling in below it, two
+    // sweepers full-size in the foreground and the thermal trail behind.
     game.phase = "slide";
-    game.cameraX = 32.55;
-    const moving = stagedStone(0, SHEET.teeX - 3.9, -0.72, 1.9);
-    moving.vx = 2.6; moving.vy = 0.32; moving.moving = true; moving.spin = 1;
+    game.cameraX = 34.32;
+    game.zoom = 130;
+    game.zoomTarget = 130;
+    const moving = stagedStone(0, SHEET.teeX - 2.02, -0.58, 1.9);
+    moving.vx = 2.7; moving.vy = 0.34; moving.moving = true; moving.spin = 1;
     game.delivered = moving;
-    game.sweep = 0.92;
+    game.sweep = 0.95;
     game.stones = [
-      stagedStone(1, SHEET.teeX - 3.25, 0.1), stagedStone(1, SHEET.teeX + 0.3, 0.28),
-      stagedStone(0, SHEET.teeX + 0.85, -0.6), stagedStone(1, SHEET.teeX - 1.3, 1.15),
+      stagedStone(1, SHEET.teeX - 2.25, 0.85), stagedStone(1, SHEET.teeX + 0.32, 0.3),
+      stagedStone(0, SHEET.teeX + 0.88, -0.62), stagedStone(1, SHEET.teeX - 1.05, 1.28),
+      stagedStone(0, SHEET.teeX - 0.55, -1.05),
       moving,
     ];
     game.trail = [];
-    for (let i = 0; i < 42; i++) {
-      const t = i / 41;
+    for (let i = 0; i < 46; i++) {
+      const t = i / 45;
       game.trail.push({
-        x: 24.6 + t * 6.9,
-        y: -1.5 + t * 0.82 + Math.sin(t * 9) * 0.05,
-        heat: 0.15 + t * 0.85,
+        x: 25.9 + t * 6.7,
+        y: -1.42 + t * 0.86 + Math.sin(t * 9) * 0.05,
+        heat: 0.12 + t * 0.88,
       });
     }
     game.commentary = "Sweeping hard — warm ice carries it around the guard!";
-    game.banner = "Garnet draws around the guard — SWEEP!";
+    game.banner = "SWEEP! Garnet draws around the guard";
+    game.bannerUntil = now() + 60000;
+  } else if (name === "takeout") {
+    // Granite on granite at the button: the shooter has just arrived,
+    // gold is leaving, the burst is still in the air.
+    game.phase = "slide";
+    game.cameraX = 34.42;
+    game.zoom = 132;
+    game.zoomTarget = 132;
+    const shooter = stagedStone(0, SHEET.teeX - 1.02, -0.3, 2.6);
+    shooter.vx = 1.6; shooter.vy = 0.24; shooter.moving = true; shooter.spin = 1;
+    const victim = stagedStone(1, SHEET.teeX - 0.68, -0.08, 0.4);
+    victim.vx = 3.1; victim.vy = 0.95; victim.moving = true;
+    game.delivered = shooter;
+    game.sweep = 0.55;
+    game.stones = [
+      stagedStone(1, SHEET.teeX - 2.7, 0.5), stagedStone(0, SHEET.teeX + 0.95, -0.75),
+      stagedStone(1, SHEET.teeX + 1.25, 0.65), stagedStone(0, SHEET.teeX - 1.6, -1.35),
+      victim, shooter,
+    ];
+    game.trail = [];
+    for (let i = 0; i < 30; i++) {
+      const t = i / 29;
+      game.trail.push({
+        x: 28.6 + t * 5.6,
+        y: -0.85 + t * 0.62,
+        heat: 0.1 + t * 0.55,
+      });
+    }
+    game.impacts = [{
+      x: SHEET.teeX - 0.85, y: -0.19, t0: now(), force: 2.8, seed: 1.7, staged: true,
+    }];
+    game.commentary = "Takeout weight — gold is gone, garnet sits shot!";
+    game.banner = "TAKEOUT! Granite on granite";
     game.bannerUntil = now() + 60000;
   } else if (name === "score") {
     game.phase = "endSummary";
